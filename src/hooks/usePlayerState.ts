@@ -1,13 +1,38 @@
 import { useState, useRef, useCallback, useEffect } from 'react'
 import type { Song } from '../types'
-import { activateDevice, playSong } from '../services/spotifyApi'
+import { activateDevice, disableRepeatAndShuffle, playSong } from '../services/spotifyApi'
 
 const MAX_RETRIES = 3
 const RETRY_DELAY_MS = 800
 const MAX_CONSECUTIVE_FAILURES = 5 // stop skipping if too many songs fail in a row
+const LOOP_TOLERANCE_MS = 3000 // window around track end/start used to detect a repeat loop
 
 function sleep(ms: number) {
   return new Promise<void>((resolve) => setTimeout(resolve, ms))
+}
+
+interface LastPlaybackState {
+  trackName: string
+  position: number
+  paused: boolean
+  receivedAt: number
+}
+
+// Detects a track that restarted on its own because repeat is enabled
+// (e.g. re-enabled from another Spotify app mid-session). In that case the SDK
+// never reports a pause, so the regular song-end check never fires.
+function isRepeatLoop(
+  last: LastPlaybackState | null,
+  state: Spotify.PlaybackState,
+  now: number,
+): boolean {
+  if (!last || last.paused || state.paused || state.duration <= 0) return false
+  if (last.trackName !== state.track_window.current_track.name) return false
+
+  const estimatedPosition = last.position + (now - last.receivedAt)
+  const wasAtEnd = estimatedPosition >= state.duration - LOOP_TOLERANCE_MS
+  const isAtStart = state.position < LOOP_TOLERANCE_MS
+  return wasAtEnd && isAtStart
 }
 
 interface UsePlayerStateOptions {
@@ -37,6 +62,7 @@ export function usePlayerState({
   const endedRef = useRef(false)
   const accessTokenRef = useRef<string | null>(accessToken)
   const deviceIdRef = useRef<string | null>(deviceId)
+  const lastStateRef = useRef<LastPlaybackState | null>(null)
 
   useEffect(() => { songsRef.current = songs }, [songs])
   useEffect(() => { accessTokenRef.current = accessToken }, [accessToken])
@@ -59,7 +85,10 @@ export function usePlayerState({
     }
 
     if (ok) {
+      // Re-applied on every song in case repeat/shuffle was re-enabled elsewhere.
+      await disableRepeatAndShuffle(token, device)
       prevTrackNameRef.current = song.Title
+      lastStateRef.current = null
       endedRef.current = false
       setCurrentSongIndex(index)
       currentSongIndexRef.current = index
@@ -131,9 +160,24 @@ export function usePlayerState({
       const currentName = track_window.current_track.name
 
       const wasPlaying = isPlayingRef.current
+      const now = Date.now()
+      const lastState = lastStateRef.current
+      lastStateRef.current = { trackName: currentName, position, paused, receivedAt: now }
 
       setIsPlaying(!paused)
       isPlayingRef.current = !paused
+
+      // --- Repeat-loop detection ---
+      // Safety net for when repeat is on despite disableRepeatAndShuffle.
+      if (
+        !endedRef.current &&
+        currentName === prevTrackNameRef.current &&
+        isRepeatLoop(lastState, state, now)
+      ) {
+        endedRef.current = true
+        await handleNext()
+        return
+      }
 
       // --- Song-end detection ---
       // Original approach (preserved): same track name + paused + wasPlaying.

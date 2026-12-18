@@ -32,6 +32,27 @@ export async function playSong(
   return res.ok
 }
 
+// Turn off repeat and shuffle on the SDK device. The device inherits these
+// settings from the user's Spotify account; with repeat on, a track restarts
+// instead of ending, so Shufflerion would never advance to the next song.
+// Best effort: a failure here must never block playback.
+export async function disableRepeatAndShuffle(
+  accessToken: string,
+  deviceId: string,
+): Promise<void> {
+  const headers = { Authorization: `Bearer ${accessToken}` }
+  await Promise.allSettled([
+    fetch(`${SPOTIFY_API}/me/player/repeat?state=off&device_id=${deviceId}`, {
+      method: 'PUT',
+      headers,
+    }),
+    fetch(`${SPOTIFY_API}/me/player/shuffle?state=false&device_id=${deviceId}`, {
+      method: 'PUT',
+      headers,
+    }),
+  ])
+}
+
 // Set volume (0–100)
 export async function setSpotifyVolume(
   accessToken: string,
