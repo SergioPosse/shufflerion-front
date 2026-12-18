@@ -186,7 +186,10 @@ export default function Player() {
 
   const {
     isPlaying,
+    source,
     currentSongIndex,
+    playlistIndex,
+    playlistSong,
     furthestIndex,
     hasStarted,
     failedIndices,
@@ -194,11 +197,14 @@ export default function Player() {
     handleNext,
     handlePrev,
     handleTogglePlay,
+    playPlaylist,
+    backToMix,
   } = usePlayerState({
     player,
     deviceId,
     accessToken: hostAccessToken,
     songs,
+    playlistSongs: playlist.draft.songs,
     resumeIndex,
     resumeFurthestIndex,
     onSongsExhausted: handleSongsExhausted,
@@ -236,7 +242,7 @@ export default function Player() {
     )
   }
 
-  const currentSong = songs[currentSongIndex] ?? null
+  const currentSong = source === 'playlist' ? playlistSong : songs[currentSongIndex] ?? null
   const sdkReady = !!deviceId
 
   return (
@@ -265,9 +271,13 @@ export default function Player() {
           { key: 'host', label: session?.Host.Email || 'Host', accessToken: hostAccessToken },
           { key: 'guest', label: session?.Guest.Email || 'Guest', accessToken: guestAccessToken },
         ]}
+        canPlay={!!deviceId}
+        playingIndex={source === 'playlist' ? playlistIndex : null}
+        onPlay={(index) => void playPlaylist(index)}
         onRename={playlist.rename}
         onRemove={playlist.remove}
         onClear={playlist.clear}
+        setRemote={playlist.setRemote}
       />
 
       {/* Header */}
@@ -308,6 +318,7 @@ export default function Player() {
 
             {hasStarted && (
               <>
+                <SourceBadge source={source} onBackToMix={backToMix} />
                 <ProgressBar player={player} isPlaying={isPlaying} />
                 <PlayerControls
                   isPlaying={isPlaying}
@@ -343,7 +354,7 @@ export default function Player() {
                         border border-white/10 bg-void-surface/50 backdrop-blur-xl pt-4">
           <SongList
             songs={songs}
-            currentIndex={currentSongIndex}
+            currentIndex={source === 'mix' ? currentSongIndex : -1}
             furthestIndex={furthestIndex}
             hasStarted={hasStarted}
             failedIndices={failedIndices}
@@ -352,6 +363,24 @@ export default function Player() {
           />
         </div>
       </div>
+    </div>
+  )
+}
+
+// Which list is playing; from the playlist, a way back to the mix
+function SourceBadge({ source, onBackToMix }: { source: 'mix' | 'playlist'; onBackToMix: () => void }) {
+  if (source === 'mix') {
+    return <p className="text-[10px] uppercase tracking-[0.25em] text-void-muted">Playing the mix</p>
+  }
+  return (
+    <div className="flex items-center gap-3 text-xs">
+      <span className="px-3 py-1 rounded-full border border-void-accent/50 bg-void-accent/10 text-white/90
+                       shadow-[0_0_12px_rgba(230,57,196,0.4)] uppercase tracking-[0.2em] text-[10px]">
+        Playing your playlist
+      </span>
+      <button type="button" onClick={onBackToMix} className="text-void-accent hover:text-white hover:underline">
+        ← Back to the mix
+      </button>
     </div>
   )
 }

@@ -12,6 +12,7 @@ const KEYS = {
   guestEmail: 'shufflerion_guest_email',
   playback: 'shufflerion_playback',
   playlistDraft: 'shufflerion_playlist_draft',
+  playlistCounter: 'shufflerion_playlist_counter',
 } as const
 
 export interface PlaybackProgress {
@@ -100,9 +101,21 @@ export function clearSession(): void {
 
 // Playlist being built from the song list. Not tied to a session and not
 // removed by clearSession: it survives "Forget saved session" and new sessions.
+export type PlaylistAccountKey = 'host' | 'guest'
+
+// The Spotify playlist a draft was created as, per account
+export interface PlaylistRemoteLink {
+  id: string
+  url: string
+  ownerId: string // Spotify user id, to notice when "guest" is now another person
+}
+
 export interface PlaylistDraft {
   name: string
   songs: Song[]
+  createdOn?: string // dd/mm/yyyy, used for the automatic name
+  number?: number // #N of the day, used for the automatic name
+  remote?: Partial<Record<PlaylistAccountKey, PlaylistRemoteLink>>
 }
 
 export function savePlaylistDraft(draft: PlaylistDraft): void {
@@ -112,5 +125,23 @@ export function savePlaylistDraft(draft: PlaylistDraft): void {
 export function loadPlaylistDraft(): PlaylistDraft | null {
   const draft = readJson<PlaylistDraft>(localStorage, KEYS.playlistDraft)
   if (!draft || !Array.isArray(draft.songs)) return null
-  return { name: typeof draft.name === 'string' ? draft.name : '', songs: draft.songs }
+  return { ...draft, name: typeof draft.name === 'string' ? draft.name : '', remote: draft.remote ?? {} }
+}
+
+// Daily counter for automatic playlist names: "Shufflerion 18/12/2026 #2"
+interface PlaylistCounter {
+  date: string
+  count: number
+}
+
+export function peekNextPlaylistNumber(date: string): number {
+  const counter = readJson<PlaylistCounter>(localStorage, KEYS.playlistCounter)
+  return counter?.date === date ? counter.count + 1 : 1
+}
+
+// Idempotent (keeps the highest number), so calling it twice is harmless
+export function commitPlaylistNumber(date: string, number: number): void {
+  const counter = readJson<PlaylistCounter>(localStorage, KEYS.playlistCounter)
+  if (counter?.date === date && counter.count >= number) return
+  localStorage.setItem(KEYS.playlistCounter, JSON.stringify({ date, count: number }))
 }
