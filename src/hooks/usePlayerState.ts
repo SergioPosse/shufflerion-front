@@ -5,6 +5,7 @@ import { createLogger } from '../utils/logger'
 
 const MAX_RETRIES = 3
 const RETRY_DELAY_MS = 800
+const TRANSFER_SETTLE_MS = 1500 // wait after a fallback transfer so it cannot override `play`
 const MAX_CONSECUTIVE_FAILURES = 5 // stop skipping if too many songs fail in a row
 const LOOP_TOLERANCE_MS = 3000 // window around track end/start used to detect a repeat loop
 const POST_PLAY_CHECK_MS = 2500 // diagnostic: verify the song is really playing after `play`
@@ -133,10 +134,19 @@ export function usePlayerState({
       return false
     }
 
+    // `play?device_id=` already moves playback to the SDK device, so no transfer
+    // is needed. A transfer (PUT /me/player) is applied asynchronously by
+    // Spotify and can land AFTER `play`, restoring the previous track, position
+    // and paused state. Only use it as a fallback when `play` fails, and give it
+    // time to settle before playing again.
     let ok = false
     for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
       log.debug('play attempt', { index, attempt })
-      await activateDevice(token, device)
+      if (attempt > 1) {
+        log.info('play failed before: transferring playback to the device first', { index, attempt })
+        await activateDevice(token, device)
+        await sleep(TRANSFER_SETTLE_MS)
+      }
       ok = await playSong(token, device, song.Url)
       if (ok) break
       log.warn('play attempt failed', { index, attempt })
