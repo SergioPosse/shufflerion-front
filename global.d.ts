@@ -58,6 +58,8 @@ declare namespace Spotify {
     uri: string
     name: string
     duration_ms: number
+    // Set when Spotify played another version of the requested track (track relinking)
+    linked_from?: { uri: string | null; id: string | null }
     album: { uri: string; name: string; images: { url: string }[] }
     artists: { uri: string; name: string }[]
   }

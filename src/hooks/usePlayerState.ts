@@ -19,10 +19,25 @@ function sleep(ms: number) {
 }
 
 interface LastPlaybackState {
-  trackName: string
+  trackUri: string
   position: number
   paused: boolean
   receivedAt: number
+}
+
+function normalizeTitle(title: string): string {
+  return title.trim().toLocaleLowerCase()
+}
+
+// Is the SDK's current track the song we asked Spotify to play?
+// Compares the URI first: titles are not reliable (the backend and the SDK can
+// differ in capitalization, e.g. "eines" vs "Eines"). When Spotify relinks a
+// track to another version available in the market, the requested URI is kept
+// in `linked_from`. The case-insensitive title is only a last resort.
+function isExpectedTrack(track: Spotify.Track, expected: Song | null): boolean {
+  if (!expected) return false
+  if (track.uri === expected.Url || track.linked_from?.uri === expected.Url) return true
+  return normalizeTitle(track.name) === normalizeTitle(expected.Title)
 }
 
 function describeState(state: Spotify.PlaybackState) {
@@ -46,7 +61,7 @@ function isRepeatLoop(
   now: number,
 ): boolean {
   if (!last || last.paused || state.paused || state.duration <= 0) return false
-  if (last.trackName !== state.track_window.current_track.name) return false
+  if (last.trackUri !== state.track_window.current_track.uri) return false
 
   const estimatedPosition = last.position + (now - last.receivedAt)
   const wasAtEnd = estimatedPosition >= state.duration - LOOP_TOLERANCE_MS
@@ -79,7 +94,7 @@ export function usePlayerState({
   const isPlayingRef = useRef(false)
   const currentSongIndexRef = useRef(0)
   const songsRef = useRef<Song[]>(songs)
-  const prevTrackNameRef = useRef('')
+  const expectedSongRef = useRef<Song | null>(null) // song we last asked Spotify to play
   const endedRef = useRef(false)
   const accessTokenRef = useRef<string | null>(accessToken)
   const deviceIdRef = useRef<string | null>(deviceId)
@@ -100,18 +115,25 @@ export function usePlayerState({
 
   // Diagnostic only: a few seconds after `play` succeeded, ask the SDK what it
   // is actually doing. Flags the case "UI moved to the song but nothing plays".
-  const schedulePostPlayCheck = useCallback((index: number, expectedTitle: string) => {
+  const schedulePostPlayCheck = useCallback((index: number, expected: Song) => {
     setTimeout(async () => {
       if (currentSongIndexRef.current !== index) return // already moved on
       const state = await playerRef.current?.getCurrentState()
       if (!state) {
-        log.warn('post-play check: SDK returned no state (device not active?)', { index, expectedTitle })
+        log.warn('post-play check: SDK returned no state (device not active?)', { index, expectedTitle: expected.Title })
         return
       }
       const current = describeState(state)
-      const titleMatches = current.track === expectedTitle
-      if (state.paused || !titleMatches) {
-        log.warn('post-play check: song is NOT playing as expected', { index, expectedTitle, titleMatches, ...current })
+      const matchesExpected = isExpectedTrack(state.track_window.current_track, expected)
+      if (state.paused || !matchesExpected) {
+        log.warn('post-play check: song is NOT playing as expected', {
+          index,
+          expectedTitle: expected.Title,
+          expectedUri: expected.Url,
+          actualUri: state.track_window.current_track.uri,
+          matchesExpected,
+          ...current,
+        })
       } else {
         log.debug('post-play check: ok', { index, ...current })
       }
@@ -156,13 +178,13 @@ export function usePlayerState({
     if (ok) {
       // Re-applied on every song in case repeat/shuffle was re-enabled elsewhere.
       await disableRepeatAndShuffle(token, device)
-      prevTrackNameRef.current = song.Title
+      expectedSongRef.current = song
       lastStateRef.current = null
       endedRef.current = false
       setCurrentSongIndex(index)
       currentSongIndexRef.current = index
-      log.info('song started, end detection re-armed', { index, title: song.Title })
-      schedulePostPlayCheck(index, song.Title)
+      log.info('song started, end detection re-armed', { index, title: song.Title, uri: song.Url })
+      schedulePostPlayCheck(index, song)
     } else {
       log.error('song failed after all retries', { index, title: song.Title })
       setFailedIndices((prev) => new Set([...prev, index]))
@@ -248,18 +270,21 @@ export function usePlayerState({
       }
 
       const { paused, position, track_window } = state
-      const currentName = track_window.current_track.name
+      const currentTrack = track_window.current_track
+      const currentName = currentTrack.name
+      const isExpected = isExpectedTrack(currentTrack, expectedSongRef.current)
 
       const wasPlaying = isPlayingRef.current
       const now = Date.now()
       const lastState = lastStateRef.current
-      lastStateRef.current = { trackName: currentName, position, paused, receivedAt: now }
+      lastStateRef.current = { trackUri: currentTrack.uri, position, paused, receivedAt: now }
 
       log.debug('state event', {
         ...describeState(state),
         wasPlaying,
         endDetectionDisarmed: endedRef.current,
-        expectedTrack: prevTrackNameRef.current,
+        expectedTrack: expectedSongRef.current?.Title ?? '',
+        isExpected,
       })
 
       setIsPlaying(!paused)
@@ -267,11 +292,7 @@ export function usePlayerState({
 
       // --- Repeat-loop detection ---
       // Safety net for when repeat is on despite disableRepeatAndShuffle.
-      if (
-        !endedRef.current &&
-        currentName === prevTrackNameRef.current &&
-        isRepeatLoop(lastState, state, now)
-      ) {
+      if (!endedRef.current && isExpected && isRepeatLoop(lastState, state, now)) {
         log.info('repeat loop detected → next song', { track: currentName })
         endedRef.current = true
         await advance('repeat-loop')
@@ -279,17 +300,9 @@ export function usePlayerState({
       }
 
       // --- Song-end detection ---
-      // Original approach (preserved): same track name + paused + wasPlaying.
-      // Enhanced approach: position === 0 confirms natural end vs manual pause.
-      // Both combined give maximum reliability against the SDK's quirks.
-      if (
-        !endedRef.current &&
-        wasPlaying &&
-        paused &&
-        position === 0 &&
-        currentName === prevTrackNameRef.current &&
-        prevTrackNameRef.current !== ''
-      ) {
+      // The expected track was playing and is now paused at position 0.
+      // position === 0 tells a natural end apart from a manual pause.
+      if (!endedRef.current && wasPlaying && paused && position === 0 && isExpected) {
         log.info('song end detected → next song', { track: currentName })
         endedRef.current = true
         await advance('song-ended')
