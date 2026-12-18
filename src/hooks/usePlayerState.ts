@@ -1,43 +1,44 @@
 import { useState, useRef, useCallback, useEffect } from 'react'
 import type { Song } from '../types'
-import { activateDevice, disableRepeatAndShuffle, playSong } from '../services/spotifyApi'
+import { activateDevice, disableRepeatAndShuffle, playTracks } from '../services/spotifyApi'
 import { createLogger } from '../utils/logger'
 
-const MAX_RETRIES = 3
+// Playback model: "Spotify owns the queue".
+//
+// - `songs` is the accumulated list of every batch fetched in this session
+//   (batch 1 = indexes 0..29, batch 2 = 30..59, ...). Batches are appended,
+//   never replaced, so next/previous work across batches.
+// - Every play request sends the songs from the chosen index onwards (the
+//   "context"). Spotify plays them in order by itself: no song-end race.
+// - The app follows which song is playing (by URI) to update the UI, so
+//   next/previous from the phone or media keys stay in sync too.
+// - Only the end of a context is handled by the app: wait for the SDK to settle,
+//   fetch more songs if needed, and play the next context.
+// - Every play is confirmed: the requested song must really be playing, or the
+//   play request is sent again.
+
+const MAX_PLAY_ATTEMPTS = 3
 const RETRY_DELAY_MS = 800
 const TRANSFER_SETTLE_MS = 1500 // wait after a fallback transfer so it cannot override `play`
+const MAX_CONTEXT_TRACKS = 100 // songs sent per play request
 const MAX_CONSECUTIVE_FAILURES = 5 // stop skipping if too many songs fail in a row
-const LOOP_TOLERANCE_MS = 3000 // window around track end/start used to detect a repeat loop
-const POST_PLAY_CHECK_MS = 2500 // diagnostic: verify the song is really playing after `play`
+const CONTEXT_END_SETTLE_MS = 2000 // let the SDK finish its own end-of-context reset before playing
+const CONFIRM_POLL_MS = 250
+const CONFIRM_TIMEOUT_MS = 7000 // max wait for the requested song to be audibly playing
+const CONFIRM_MIN_POSITION_MS = 1200 // song must have played this long to count as confirmed
+const MAX_REPLAYS = 2 // re-send play when the SDK did not switch to the requested song
 
 const log = createLogger('player')
 
-type AdvanceReason = 'manual-next' | 'song-ended' | 'repeat-loop'
+type PlayReason = 'start' | 'manual-next' | 'manual-prev' | 'context-ended'
+
+interface PlaybackContext {
+  start: number // index in `songs` of the first URI sent
+  uris: string[]
+}
 
 function sleep(ms: number) {
   return new Promise<void>((resolve) => setTimeout(resolve, ms))
-}
-
-interface LastPlaybackState {
-  trackUri: string
-  position: number
-  paused: boolean
-  receivedAt: number
-}
-
-function normalizeTitle(title: string): string {
-  return title.trim().toLocaleLowerCase()
-}
-
-// Is the SDK's current track the song we asked Spotify to play?
-// Compares the URI first: titles are not reliable (the backend and the SDK can
-// differ in capitalization, e.g. "eines" vs "Eines"). When Spotify relinks a
-// track to another version available in the market, the requested URI is kept
-// in `linked_from`. The case-insensitive title is only a last resort.
-function isExpectedTrack(track: Spotify.Track, expected: Song | null): boolean {
-  if (!expected) return false
-  if (track.uri === expected.Url || track.linked_from?.uri === expected.Url) return true
-  return normalizeTitle(track.name) === normalizeTitle(expected.Title)
 }
 
 function describeState(state: Spotify.PlaybackState) {
@@ -52,21 +53,33 @@ function describeState(state: Spotify.PlaybackState) {
   }
 }
 
-// Detects a track that restarted on its own because repeat is enabled
-// (e.g. re-enabled from another Spotify app mid-session). In that case the SDK
-// never reports a pause, so the regular song-end check never fires.
-function isRepeatLoop(
-  last: LastPlaybackState | null,
-  state: Spotify.PlaybackState,
-  now: number,
-): boolean {
-  if (!last || last.paused || state.paused || state.duration <= 0) return false
-  if (last.trackUri !== state.track_window.current_track.uri) return false
+// Same track? Spotify may relink a track to another version available in the
+// market; the requested URI is then kept in `linked_from`.
+function trackMatchesUri(track: Spotify.Track, uri: string): boolean {
+  return track.uri === uri || track.linked_from?.uri === uri
+}
 
-  const estimatedPosition = last.position + (now - last.receivedAt)
-  const wasAtEnd = estimatedPosition >= state.duration - LOOP_TOLERANCE_MS
-  const isAtStart = state.position < LOOP_TOLERANCE_MS
-  return wasAtEnd && isAtStart
+function normalizeTitle(title: string): string {
+  return title.trim().toLocaleLowerCase()
+}
+
+// Is the SDK's current track the song we asked for? URI first: titles are not
+// reliable (capitalization differs between backend and SDK). Title is a last resort.
+function isExpectedTrack(track: Spotify.Track, expected: Song): boolean {
+  return trackMatchesUri(track, expected.Url) || normalizeTitle(track.name) === normalizeTitle(expected.Title)
+}
+
+// Position of the current track inside the context, searching forward from the
+// current song first (the same song can appear twice in a session).
+function findInContext(context: PlaybackContext, track: Spotify.Track, fromRelative: number): number {
+  const { uris } = context
+  for (let i = Math.max(0, fromRelative); i < uris.length; i++) {
+    if (trackMatchesUri(track, uris[i])) return i
+  }
+  for (let i = 0; i < Math.min(fromRelative, uris.length); i++) {
+    if (trackMatchesUri(track, uris[i])) return i
+  }
+  return -1
 }
 
 interface UsePlayerStateOptions {
@@ -75,6 +88,7 @@ interface UsePlayerStateOptions {
   accessToken: string | null
   songs: Song[]
   resumeIndex?: number // position of a resumed session; Start plays from here
+  // Fetches a new batch, appends it to `songs` and returns the new songs only
   onSongsExhausted: () => Promise<Song[]>
 }
 
@@ -88,17 +102,17 @@ export function usePlayerState({
 }: UsePlayerStateOptions) {
   const [isPlaying, setIsPlaying] = useState(false)
   const [currentSongIndex, setCurrentSongIndex] = useState(0)
+  const [furthestIndex, setFurthestIndex] = useState(0)
   const [hasStarted, setHasStarted] = useState(false)
   const [failedIndices, setFailedIndices] = useState<Set<number>>(new Set())
 
   const isPlayingRef = useRef(false)
   const currentSongIndexRef = useRef(0)
   const songsRef = useRef<Song[]>(songs)
-  const expectedSongRef = useRef<Song | null>(null) // song we last asked Spotify to play
-  const endedRef = useRef(false)
+  const contextRef = useRef<PlaybackContext | null>(null)
+  const transitionRef = useRef(false) // true while the app is changing songs itself
   const accessTokenRef = useRef<string | null>(accessToken)
   const deviceIdRef = useRef<string | null>(deviceId)
-  const lastStateRef = useRef<LastPlaybackState | null>(null)
   const playerRef = useRef<Spotify.Player | null>(player)
 
   useEffect(() => { songsRef.current = songs }, [songs])
@@ -106,135 +120,149 @@ export function usePlayerState({
   useEffect(() => { deviceIdRef.current = deviceId }, [deviceId])
   useEffect(() => { playerRef.current = player }, [player])
 
+  const setCurrent = useCallback((index: number) => {
+    currentSongIndexRef.current = index
+    setCurrentSongIndex(index)
+    setFurthestIndex((prev) => Math.max(prev, index))
+  }, [])
+
   // Before the first Start, point the player at the resumed song
   useEffect(() => {
     if (hasStarted || resumeIndex === undefined) return
-    setCurrentSongIndex(resumeIndex)
-    currentSongIndexRef.current = resumeIndex
-  }, [resumeIndex, hasStarted])
+    setCurrent(resumeIndex)
+  }, [resumeIndex, hasStarted, setCurrent])
 
-  // Diagnostic only: a few seconds after `play` succeeded, ask the SDK what it
-  // is actually doing. Flags the case "UI moved to the song but nothing plays".
-  const schedulePostPlayCheck = useCallback((index: number, expected: Song) => {
-    setTimeout(async () => {
-      if (currentSongIndexRef.current !== index) return // already moved on
+  // Waits until the SDK reports the expected song audibly playing.
+  const confirmPlaying = useCallback(async (song: Song): Promise<boolean> => {
+    const deadline = Date.now() + CONFIRM_TIMEOUT_MS
+    while (Date.now() < deadline) {
+      await sleep(CONFIRM_POLL_MS)
       const state = await playerRef.current?.getCurrentState()
-      if (!state) {
-        log.warn('post-play check: SDK returned no state (device not active?)', { index, expectedTitle: expected.Title })
-        return
+      if (
+        state &&
+        !state.paused &&
+        state.position >= CONFIRM_MIN_POSITION_MS &&
+        isExpectedTrack(state.track_window.current_track, song)
+      ) {
+        return true
       }
-      const current = describeState(state)
-      const matchesExpected = isExpectedTrack(state.track_window.current_track, expected)
-      if (state.paused || !matchesExpected) {
-        log.warn('post-play check: song is NOT playing as expected', {
-          index,
-          expectedTitle: expected.Title,
-          expectedUri: expected.Url,
-          actualUri: state.track_window.current_track.uri,
-          matchesExpected,
-          ...current,
-        })
-      } else {
-        log.debug('post-play check: ok', { index, ...current })
-      }
-    }, POST_PLAY_CHECK_MS)
+    }
+    const state = await playerRef.current?.getCurrentState()
+    log.warn('playback not confirmed', {
+      expectedTitle: song.Title,
+      expectedUri: song.Url,
+      actualUri: state?.track_window.current_track.uri ?? null,
+      ...(state ? describeState(state) : { state: null }),
+    })
+    return false
   }, [])
 
-  // Tries to play a song with up to MAX_RETRIES attempts.
-  // Returns true on success, false if all attempts fail.
-  const startSong = useCallback(async (index: number): Promise<boolean> => {
+  // One play request, with retries. A transfer (PUT /me/player) is applied by
+  // Spotify asynchronously and can land AFTER `play`, restoring the previous
+  // track; it is only used as a fallback after a failed play, then left to settle.
+  const sendPlay = useCallback(async (uris: string[], index: number): Promise<boolean> => {
     const token = accessTokenRef.current
     const device = deviceIdRef.current
-    const song = songsRef.current[index]
-    log.info('startSong', { index, title: song?.Title, total: songsRef.current.length })
-    if (!token || !device || !song) {
-      log.warn('startSong aborted: missing data', {
-        hasToken: !!token,
-        hasDevice: !!device,
-        hasSong: !!song,
-      })
+    if (!token || !device) {
+      log.warn('play aborted: missing token or device', { hasToken: !!token, hasDevice: !!device })
       return false
     }
-
-    // `play?device_id=` already moves playback to the SDK device, so no transfer
-    // is needed. A transfer (PUT /me/player) is applied asynchronously by
-    // Spotify and can land AFTER `play`, restoring the previous track, position
-    // and paused state. Only use it as a fallback when `play` fails, and give it
-    // time to settle before playing again.
-    let ok = false
-    for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
-      log.debug('play attempt', { index, attempt })
+    for (let attempt = 1; attempt <= MAX_PLAY_ATTEMPTS; attempt++) {
       if (attempt > 1) {
         log.info('play failed before: transferring playback to the device first', { index, attempt })
         await activateDevice(token, device)
         await sleep(TRANSFER_SETTLE_MS)
       }
-      ok = await playSong(token, device, song.Url)
-      if (ok) break
-      log.warn('play attempt failed', { index, attempt })
-      if (attempt < MAX_RETRIES) await sleep(RETRY_DELAY_MS)
-    }
-
-    if (ok) {
-      // Re-applied on every song in case repeat/shuffle was re-enabled elsewhere.
-      await disableRepeatAndShuffle(token, device)
-      expectedSongRef.current = song
-      lastStateRef.current = null
-      endedRef.current = false
-      setCurrentSongIndex(index)
-      currentSongIndexRef.current = index
-      log.info('song started, end detection re-armed', { index, title: song.Title, uri: song.Url })
-      schedulePostPlayCheck(index, song)
-    } else {
-      log.error('song failed after all retries', { index, title: song.Title })
-      setFailedIndices((prev) => new Set([...prev, index]))
-    }
-
-    return ok
-  }, [schedulePostPlayCheck])
-
-  const advance = useCallback(async (reason: AdvanceReason) => {
-    // Block the SDK listener immediately — when we skip, Spotify fires
-    // player_state_changed (paused + position=0) for the interrupted song, which
-    // looks identical to a natural song end and would cause a double-trigger + 403.
-    endedRef.current = true
-    log.info('advance', { reason, from: currentSongIndexRef.current, total: songsRef.current.length })
-
-    let nextIndex = currentSongIndexRef.current + 1
-    let failures = 0
-
-    while (failures < MAX_CONSECUTIVE_FAILURES) {
-      if (nextIndex >= songsRef.current.length) {
-        // Ran out of songs — fetch a new batch
-        log.info('song list exhausted, fetching a new batch')
-        const newSongs = await onSongsExhausted()
-        if (newSongs.length === 0) {
-          log.error('new batch is empty, playback stops (end detection stays disarmed)')
-          return
-        }
-        songsRef.current = newSongs
-        setFailedIndices(new Set())
-        nextIndex = 0
+      if (await playTracks(token, device, uris)) {
+        // Re-applied on every play: repeat would loop the queue, shuffle would break the host/guest order
+        await disableRepeatAndShuffle(token, device)
+        return true
       }
-
-      const ok = await startSong(nextIndex)
-      if (ok) return
-
-      // Song failed — skip it and try the next one
-      failures++
-      nextIndex++
+      log.warn('play attempt failed', { index, attempt })
+      if (attempt < MAX_PLAY_ATTEMPTS) await sleep(RETRY_DELAY_MS)
     }
-    log.error('too many consecutive failures, giving up (end detection stays disarmed)', { failures })
-  }, [startSong, onSongsExhausted])
+    return false
+  }, [])
 
-  const handleNext = useCallback(() => advance('manual-next'), [advance])
+  // Plays songs[index] followed by the rest of the list as Spotify's queue.
+  // Returns false only when the play request itself keeps failing.
+  const startAt = useCallback(async (index: number, reason: PlayReason): Promise<boolean> => {
+    const song = songsRef.current[index]
+    if (!song) return false
+    const uris = songsRef.current.slice(index, index + MAX_CONTEXT_TRACKS).map((s) => s.Url)
+    log.info('play from', { index, title: song.Title, reason, queued: uris.length, total: songsRef.current.length })
 
-  const handlePrev = useCallback(async () => {
-    endedRef.current = true // same guard as advance
-    const prevIndex = Math.max(0, currentSongIndexRef.current - 1)
-    log.info('previous', { from: currentSongIndexRef.current, to: prevIndex })
-    await startSong(prevIndex)
-  }, [startSong])
+    for (let replay = 0; replay <= MAX_REPLAYS; replay++) {
+      if (replay > 0) log.warn('requested song is not playing, sending play again', { index, replay })
+      if (!(await sendPlay(uris, index))) {
+        log.error('song failed after all play attempts', { index, title: song.Title })
+        return false
+      }
+      contextRef.current = { start: index, uris }
+      setCurrent(index)
+      if (await confirmPlaying(song)) {
+        log.info('song confirmed playing', { index, title: song.Title })
+        return true
+      }
+    }
+    // Do not skip a song that may be fine: leave it selected so the user can press play
+    log.error('could not confirm playback after replays', { index, title: song.Title })
+    return true
+  }, [sendPlay, confirmPlaying, setCurrent])
+
+  // Moves playback to `index`, fetching and appending a new batch when needed,
+  // and skipping songs whose play request keeps failing.
+  const playFrom = useCallback(async (index: number, reason: PlayReason): Promise<void> => {
+    if (transitionRef.current) {
+      log.info('song change ignored: another one is in progress', { index, reason })
+      return
+    }
+    transitionRef.current = true
+    try {
+      let target = Math.max(0, index)
+      let failures = 0
+      while (failures < MAX_CONSECUTIVE_FAILURES) {
+        if (target >= songsRef.current.length) {
+          log.info('end of the list, fetching a new batch', { total: songsRef.current.length })
+          const newSongs = await onSongsExhausted()
+          if (newSongs.length === 0) {
+            log.error('new batch is empty, playback stops')
+            return
+          }
+          songsRef.current = [...songsRef.current, ...newSongs]
+        }
+        if (await startAt(target, reason)) return
+        setFailedIndices((prev) => new Set([...prev, target]))
+        failures++
+        target++
+      }
+      log.error('too many consecutive failures, giving up', { failures })
+    } finally {
+      transitionRef.current = false
+    }
+  }, [startAt, onSongsExhausted])
+
+  // Spotify stopped after the last queued song: let the SDK finish its own reset
+  // (it reloads a song paused at 0 and can override a play sent too early),
+  // then continue with the next song.
+  const handleContextEnd = useCallback(async () => {
+    const next = currentSongIndexRef.current + 1
+    log.info('queue finished, continuing', { next, waitMs: CONTEXT_END_SETTLE_MS })
+    transitionRef.current = true
+    await sleep(CONTEXT_END_SETTLE_MS)
+    transitionRef.current = false
+    await playFrom(next, 'context-ended')
+  }, [playFrom])
+
+  const handleNext = useCallback(() => {
+    log.info('next pressed', { from: currentSongIndexRef.current })
+    return playFrom(currentSongIndexRef.current + 1, 'manual-next')
+  }, [playFrom])
+
+  const handlePrev = useCallback(() => {
+    log.info('previous pressed', { from: currentSongIndexRef.current })
+    return playFrom(currentSongIndexRef.current - 1, 'manual-prev')
+  }, [playFrom])
 
   const handleStart = useCallback(async () => {
     if (!player) {
@@ -243,16 +271,14 @@ export function usePlayerState({
     }
     if (!hasStarted) {
       const firstIndex = currentSongIndexRef.current // 0, or the resumed position
-      log.info('start pressed: first song', { index: firstIndex })
+      log.info('start pressed', { index: firstIndex })
       setHasStarted(true)
-      setIsPlaying(true)
-      isPlayingRef.current = true
-      await startSong(firstIndex)
+      await playFrom(firstIndex, 'start')
     } else {
       log.info('start pressed: toggle play')
       await player.togglePlay()
     }
-  }, [player, hasStarted, startSong])
+  }, [player, hasStarted, playFrom])
 
   const handleTogglePlay = useCallback(async () => {
     if (!player) return
@@ -260,52 +286,62 @@ export function usePlayerState({
     await player.togglePlay()
   }, [player])
 
+  // Follow what Spotify is playing
   useEffect(() => {
     if (!player) return
 
-    const onStateChange = async (state: Spotify.PlaybackState | null) => {
+    const onStateChange = (state: Spotify.PlaybackState | null) => {
       if (!state) {
         log.debug('state event: null (playback moved away from this device?)')
         return
       }
 
-      const { paused, position, track_window } = state
-      const currentTrack = track_window.current_track
-      const currentName = currentTrack.name
-      const isExpected = isExpectedTrack(currentTrack, expectedSongRef.current)
-
+      const { paused, position } = state
+      const track = state.track_window.current_track
       const wasPlaying = isPlayingRef.current
-      const now = Date.now()
-      const lastState = lastStateRef.current
-      lastStateRef.current = { trackUri: currentTrack.uri, position, paused, receivedAt: now }
+      isPlayingRef.current = !paused
+      setIsPlaying(!paused)
+
+      const context = contextRef.current
+      const currentIndex = currentSongIndexRef.current
+      const currentRelative = context ? currentIndex - context.start : -1
+      const relative = context ? findInContext(context, track, currentRelative) : -1
 
       log.debug('state event', {
         ...describeState(state),
         wasPlaying,
-        endDetectionDisarmed: endedRef.current,
-        expectedTrack: expectedSongRef.current?.Title ?? '',
-        isExpected,
+        transition: transitionRef.current,
+        currentIndex,
+        playingIndex: context && relative >= 0 ? context.start + relative : null,
       })
 
-      setIsPlaying(!paused)
-      isPlayingRef.current = !paused
+      // While the app changes songs itself, confirmPlaying is in charge
+      if (transitionRef.current || !context) return
 
-      // --- Repeat-loop detection ---
-      // Safety net for when repeat is on despite disableRepeatAndShuffle.
-      if (!endedRef.current && isExpected && isRepeatLoop(lastState, state, now)) {
-        log.info('repeat loop detected → next song', { track: currentName })
-        endedRef.current = true
-        await advance('repeat-loop')
+      // The last queued song ended: Spotify stops (and may reload a song paused at 0)
+      const atLastQueued = currentRelative === context.uris.length - 1
+      if (atLastQueued && wasPlaying && paused && position === 0) {
+        void handleContextEnd()
         return
       }
 
-      // --- Song-end detection ---
-      // The expected track was playing and is now paused at position 0.
-      // position === 0 tells a natural end apart from a manual pause.
-      if (!endedRef.current && wasPlaying && paused && position === 0 && isExpected) {
-        log.info('song end detected → next song', { track: currentName })
-        endedRef.current = true
-        await advance('song-ended')
+      // Spotify moved to another queued song (natural end, or next/prev from the phone)
+      if (relative >= 0) {
+        const playingIndex = context.start + relative
+        if (playingIndex === currentIndex) return
+        // A late event of the previous song (paused/loading) must not move the UI
+        // back; a real "previous" from the phone arrives as an actually playing song.
+        if (playingIndex < currentIndex && (state.paused || state.loading)) {
+          log.debug('ignored stale event of an earlier song', { playingIndex, currentIndex })
+          return
+        }
+        if (playingIndex > currentIndex + 1) {
+          const skipped = Array.from({ length: playingIndex - currentIndex - 1 }, (_, i) => currentIndex + 1 + i)
+          log.info('Spotify skipped songs (unavailable?)', { from: currentIndex, to: playingIndex, skipped })
+          setFailedIndices((prev) => new Set([...prev, ...skipped]))
+        }
+        log.info('now playing', { index: playingIndex, title: songsRef.current[playingIndex]?.Title })
+        setCurrent(playingIndex)
       }
     }
 
@@ -315,11 +351,12 @@ export function usePlayerState({
       player.removeListener('player_state_changed', onStateChange)
       log.debug('state listener detached')
     }
-  }, [player, advance])
+  }, [player, handleContextEnd, setCurrent])
 
   return {
     isPlaying,
     currentSongIndex,
+    furthestIndex,
     hasStarted,
     failedIndices,
     handleStart,

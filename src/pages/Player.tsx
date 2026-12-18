@@ -132,7 +132,8 @@ export default function Player() {
     bootstrap()
   }, [sessionId])
 
-  // Fetch more songs when the current batch runs out
+  // Fetch a new batch when the list runs out. It is APPENDED, never replacing
+  // the previous batches, so previous/next keep working across batches.
   const handleSongsExhausted = useCallback(async (): Promise<Song[]> => {
     if (!sessionRef.current || !hostTokensRef.current) {
       log.warn('cannot fetch more songs: session or host tokens missing')
@@ -142,7 +143,10 @@ export default function Player() {
       hostTokensRef.current.accessToken,
       guestAccessTokenRef.current ?? sessionRef.current.Guest.Tokens.AccessToken,
     )
-    setSongs(newSongs)
+    setSongs((prev) => {
+      log.info('new batch appended', { added: newSongs.length, total: prev.length + newSongs.length })
+      return [...prev, ...newSongs]
+    })
     return newSongs
   }, [])
 
@@ -175,6 +179,7 @@ export default function Player() {
   const {
     isPlaying,
     currentSongIndex,
+    furthestIndex,
     hasStarted,
     failedIndices,
     handleStart,
@@ -315,7 +320,13 @@ export default function Player() {
         {/* Right: song list — narrower glass panel that scrolls independently */}
         <div className="h-64 lg:h-auto lg:w-[360px] xl:w-[420px] shrink-0 min-h-0 overflow-hidden rounded-3xl
                         border border-white/10 bg-void-surface/50 backdrop-blur-xl pt-4">
-          <SongList songs={songs} currentIndex={currentSongIndex} hasStarted={hasStarted} failedIndices={failedIndices} />
+          <SongList
+            songs={songs}
+            currentIndex={currentSongIndex}
+            furthestIndex={furthestIndex}
+            hasStarted={hasStarted}
+            failedIndices={failedIndices}
+          />
         </div>
       </div>
     </div>

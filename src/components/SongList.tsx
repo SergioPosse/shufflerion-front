@@ -4,11 +4,12 @@ import type { Song } from '../types'
 interface Props {
   songs: Song[]
   currentIndex: number
+  furthestIndex: number // songs are revealed up to the furthest one reached (going back keeps them visible)
   hasStarted: boolean
   failedIndices: Set<number>
 }
 
-export default function SongList({ songs, currentIndex, hasStarted, failedIndices }: Props) {
+export default function SongList({ songs, currentIndex, furthestIndex, hasStarted, failedIndices }: Props) {
   const currentRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -23,7 +24,7 @@ export default function SongList({ songs, currentIndex, hasStarted, failedIndice
     )
   }
 
-  const revealedSongs = songs.slice(0, currentIndex + 1)
+  const revealedSongs = songs.slice(0, Math.max(furthestIndex, currentIndex) + 1)
 
   return (
     <div className="flex flex-col h-full">

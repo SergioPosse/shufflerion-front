@@ -49,11 +49,12 @@ export async function activateDevice(accessToken: string, deviceId: string): Pro
   })
 }
 
-// Play a specific Spotify URI on the SDK device
-export async function playSong(
+// Play a list of Spotify URIs on the SDK device, starting with the first one.
+// Spotify then plays the rest in order by itself, like a playlist.
+export async function playTracks(
   accessToken: string,
   deviceId: string,
-  uri: string,
+  uris: string[],
 ): Promise<boolean> {
   const res = await spotifyFetch('play', `${SPOTIFY_API}/me/player/play?device_id=${deviceId}`, {
     method: 'PUT',
@@ -61,7 +62,7 @@ export async function playSong(
       Authorization: `Bearer ${accessToken}`,
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({ uris: [uri], position_ms: 0, offset: { position: 0 } }),
+    body: JSON.stringify({ uris, position_ms: 0, offset: { position: 0 } }),
   })
   return res.ok
 }
