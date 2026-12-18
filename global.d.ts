@@ -15,6 +15,8 @@ declare namespace Spotify {
     addListener(event: 'initialization_error', cb: (data: { message: string }) => void): void
     addListener(event: 'authentication_error', cb: (data: { message: string }) => void): void
     addListener(event: 'account_error', cb: (data: { message: string }) => void): void
+    addListener(event: 'playback_error', cb: (data: { message: string }) => void): void
+    addListener(event: 'autoplay_failed', cb: () => void): void
     removeListener(event: 'ready', cb?: (data: { device_id: string }) => void): void
     removeListener(event: 'not_ready', cb?: (data: { device_id: string }) => void): void
     removeListener(event: 'player_state_changed', cb?: (state: PlaybackState | null) => void): void
@@ -36,6 +38,7 @@ declare namespace Spotify {
     context: { uri: string; metadata: unknown }
     disallows: { [key: string]: boolean }
     paused: boolean
+    loading?: boolean
     position: number
     duration: number
     repeat_mode: number

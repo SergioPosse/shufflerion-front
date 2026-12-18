@@ -7,7 +7,7 @@ interface Props {
 
 export default function PlayerControls({ isPlaying, onPrev, onTogglePlay, onNext }: Props) {
   return (
-    <div className="flex items-center justify-center gap-8">
+    <div className="flex items-center justify-center gap-10">
       <button
         onClick={onPrev}
         className="btn-icon"
@@ -19,14 +19,15 @@ export default function PlayerControls({ isPlaying, onPrev, onTogglePlay, onNext
 
       <button
         onClick={onTogglePlay}
-        className="w-14 h-14 rounded-full bg-white hover:bg-white/90 active:scale-95
-                   transition-all duration-150 flex items-center justify-center"
+        className="w-16 h-16 rounded-full bg-gradient-to-br from-void-violet to-void-accent
+                   shadow-[0_0_24px_rgba(230,57,196,0.55)] hover:shadow-[0_0_40px_rgba(230,57,196,0.85)]
+                   hover:scale-105 active:scale-95 transition-all duration-200 flex items-center justify-center"
         aria-label={isPlaying ? 'Pause' : 'Play'}
       >
         {isPlaying ? (
-          <PauseIcon className="w-6 h-6 text-black fill-current" />
+          <PauseIcon className="w-7 h-7 text-white fill-current" />
         ) : (
-          <PlayIcon className="w-6 h-6 text-black fill-current translate-x-0.5" />
+          <PlayIcon className="w-7 h-7 text-white fill-current translate-x-0.5" />
         )}
       </button>
 

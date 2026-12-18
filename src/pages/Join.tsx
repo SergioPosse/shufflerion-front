@@ -2,6 +2,9 @@ import { useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { config } from '../config'
 import { savePendingAuth } from '../utils/storage'
+import { createLogger } from '../utils/logger'
+
+const log = createLogger('join')
 
 export default function Join() {
   const [searchParams] = useSearchParams()
@@ -12,6 +15,7 @@ export default function Join() {
 
   useEffect(() => {
     if (!sessionId || !guestEmail) {
+      log.warn('invalid invite link', { hasSessionId: !!sessionId, hasGuestEmail: !!guestEmail })
       setError('Invalid invite link — missing session ID or email.')
       return
     }
@@ -28,6 +32,7 @@ export default function Join() {
 
     // Small delay so the user sees the screen before being redirected
     const timer = setTimeout(() => {
+      log.info('guest redirecting to Spotify login', { sessionId })
       window.location.href = `https://accounts.spotify.com/authorize?${params}`
     }, 1500)
 
@@ -40,7 +45,7 @@ export default function Join() {
         <div className="card max-w-md text-center space-y-3">
           <p className="text-2xl">⚠️</p>
           <p className="text-white font-semibold">Invalid invite link</p>
-          <p className="text-spotify-muted text-sm">{error}</p>
+          <p className="text-void-muted text-sm">{error}</p>
         </div>
       </div>
     )
@@ -51,20 +56,20 @@ export default function Join() {
       <div className="text-center space-y-6">
         <div>
           <h1 className="text-3xl font-bold">
-            Shuffler<span className="text-spotify-green">ion</span>
+            Shuffler<span className="text-void-accent">ion</span>
           </h1>
-          <p className="text-spotify-muted mt-2">You've been invited to listen together</p>
+          <p className="text-void-muted mt-2">You've been invited to listen together</p>
         </div>
 
         {guestEmail && (
           <p className="text-white">
-            Joining as <span className="text-spotify-green">{guestEmail}</span>
+            Joining as <span className="text-void-accent">{guestEmail}</span>
           </p>
         )}
 
         <div className="flex flex-col items-center gap-3">
-          <div className="w-8 h-8 border-4 border-spotify-green border-t-transparent rounded-full animate-spin" />
-          <p className="text-spotify-muted text-sm">Connecting to Spotify…</p>
+          <div className="w-8 h-8 border-4 border-void-accent border-t-transparent rounded-full animate-spin" />
+          <p className="text-void-muted text-sm">Connecting to Spotify…</p>
         </div>
       </div>
     </div>

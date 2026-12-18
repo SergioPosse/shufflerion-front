@@ -1,11 +1,45 @@
 import { config } from '../config'
 import type { TokenPair } from '../types'
+import { createLogger } from '../utils/logger'
 
 const SPOTIFY_API = 'https://api.spotify.com/v1'
+const MAX_ERROR_BODY_CHARS = 300
+
+const log = createLogger('spotify-api')
+const authLog = createLogger('auth')
+
+async function readErrorBody(res: Response): Promise<string> {
+  try {
+    return (await res.clone().text()).slice(0, MAX_ERROR_BODY_CHARS)
+  } catch {
+    return ''
+  }
+}
+
+// fetch wrapper that logs method, path, status, duration and Spotify's error body.
+// Network errors are logged and re-thrown, so callers behave as before.
+async function spotifyFetch(label: string, url: string, init: RequestInit): Promise<Response> {
+  const path = url.replace(SPOTIFY_API, '')
+  const started = performance.now()
+  log.debug(`${label} → request`, { method: init.method, path })
+  try {
+    const res = await fetch(url, init)
+    const ms = Math.round(performance.now() - started)
+    if (res.ok) {
+      log.debug(`${label} ← ok`, { status: res.status, ms })
+    } else {
+      log.warn(`${label} ← failed`, { status: res.status, ms, body: await readErrorBody(res) })
+    }
+    return res
+  } catch (err) {
+    log.error(`${label} ← network error`, { err, ms: Math.round(performance.now() - started) })
+    throw err
+  }
+}
 
 // Transfer playback to the SDK device before issuing play commands
 export async function activateDevice(accessToken: string, deviceId: string): Promise<void> {
-  await fetch(`${SPOTIFY_API}/me/player`, {
+  await spotifyFetch('transfer playback', `${SPOTIFY_API}/me/player`, {
     method: 'PUT',
     headers: {
       Authorization: `Bearer ${accessToken}`,
@@ -21,7 +55,7 @@ export async function playSong(
   deviceId: string,
   uri: string,
 ): Promise<boolean> {
-  const res = await fetch(`${SPOTIFY_API}/me/player/play?device_id=${deviceId}`, {
+  const res = await spotifyFetch('play', `${SPOTIFY_API}/me/player/play?device_id=${deviceId}`, {
     method: 'PUT',
     headers: {
       Authorization: `Bearer ${accessToken}`,
@@ -42,11 +76,11 @@ export async function disableRepeatAndShuffle(
 ): Promise<void> {
   const headers = { Authorization: `Bearer ${accessToken}` }
   await Promise.allSettled([
-    fetch(`${SPOTIFY_API}/me/player/repeat?state=off&device_id=${deviceId}`, {
+    spotifyFetch('repeat off', `${SPOTIFY_API}/me/player/repeat?state=off&device_id=${deviceId}`, {
       method: 'PUT',
       headers,
     }),
-    fetch(`${SPOTIFY_API}/me/player/shuffle?state=false&device_id=${deviceId}`, {
+    spotifyFetch('shuffle off', `${SPOTIFY_API}/me/player/shuffle?state=false&device_id=${deviceId}`, {
       method: 'PUT',
       headers,
     }),
@@ -59,7 +93,8 @@ export async function setSpotifyVolume(
   deviceId: string,
   volume: number,
 ): Promise<void> {
-  await fetch(
+  await spotifyFetch(
+    'volume',
     `${SPOTIFY_API}/me/player/volume?volume_percent=${Math.round(volume)}&device_id=${deviceId}`,
     {
       method: 'PUT',
@@ -70,13 +105,18 @@ export async function setSpotifyVolume(
 
 // Refresh via backend — keeps client_secret on the server
 export async function refreshAccessToken(tokens: TokenPair): Promise<TokenPair> {
+  authLog.debug('token refresh → request')
   const res = await fetch(`${config.backendUrl}/auth/refresh`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ refresh_token: tokens.refreshToken }),
   })
-  if (!res.ok) throw new Error(`Token refresh failed: ${res.status}`)
+  if (!res.ok) {
+    authLog.warn('token refresh ← failed', { status: res.status })
+    throw new Error(`Token refresh failed: ${res.status}`)
+  }
   const data = (await res.json()) as { access_token: string; refresh_token: string }
+  authLog.debug('token refresh ← ok', { refreshTokenRotated: !!data.refresh_token })
   return {
     accessToken: data.access_token,
     refreshToken: data.refresh_token ?? tokens.refreshToken,

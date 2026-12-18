@@ -1,16 +1,38 @@
 import { useState, type FormEvent } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { config } from '../config'
-import { savePendingAuth } from '../utils/storage'
+import { clearSession, loadHostTokens, loadSessionId, savePendingAuth } from '../utils/storage'
+import { createLogger } from '../utils/logger'
+
+const log = createLogger('home')
 
 function generateSessionId(): string {
   return crypto.randomUUID()
 }
 
 export default function Home() {
+  const navigate = useNavigate()
+  const [savedSessionId, setSavedSessionId] = useState<string | null>(() =>
+    loadSessionId() && loadHostTokens() ? loadSessionId() : null,
+  )
   const [hostEmail, setHostEmail] = useState('')
   const [guestEmail, setGuestEmail] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+
+  // The waiting room checks the session: it jumps to the player when the guest
+  // already joined, or keeps waiting for the guest otherwise.
+  function resumeSession() {
+    if (!savedSessionId) return
+    log.info('resuming saved session', { sessionId: savedSessionId })
+    navigate(`/waiting/${savedSessionId}`)
+  }
+
+  function forgetSession() {
+    log.info('saved session forgotten', { sessionId: savedSessionId })
+    clearSession()
+    setSavedSessionId(null)
+  }
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
@@ -34,8 +56,10 @@ export default function Home() {
         show_dialog: 'false',
       })
 
+      log.info('host session created, redirecting to Spotify login', { sessionId })
       window.location.href = `https://accounts.spotify.com/authorize?${params}`
-    } catch {
+    } catch (err) {
+      log.error('could not start host login', { err })
       setError('Something went wrong. Please try again.')
       setLoading(false)
     }
@@ -47,14 +71,32 @@ export default function Home() {
         {/* Logo / title */}
         <div className="text-center mb-10">
           <h1 className="text-4xl font-bold text-white tracking-tight">
-            Shuffler<span className="text-spotify-green">ion</span>
+            Shuffler<span className="text-void-accent">ion</span>
           </h1>
-          <p className="text-spotify-muted mt-2">Music for two — shuffle your likes together</p>
+          <p className="text-void-muted mt-2">Music for two — shuffle your likes together</p>
         </div>
+
+        {savedSessionId && (
+          <div className="card space-y-3 mb-6">
+            <p className="text-sm text-void-muted">
+              You have a saved session. Continue where you left off without logging in again.
+            </p>
+            <button type="button" onClick={resumeSession} className="btn-primary w-full">
+              Resume last session
+            </button>
+            <button
+              type="button"
+              onClick={forgetSession}
+              className="w-full text-xs text-void-muted hover:text-white transition-colors"
+            >
+              Forget saved session
+            </button>
+          </div>
+        )}
 
         <form onSubmit={handleSubmit} className="card space-y-5">
           <div>
-            <label className="block text-sm text-spotify-muted mb-1.5">Your email</label>
+            <label className="block text-sm text-void-muted mb-1.5">Your email</label>
             <input
               type="email"
               className="input-field"
@@ -66,7 +108,7 @@ export default function Home() {
           </div>
 
           <div>
-            <label className="block text-sm text-spotify-muted mb-1.5">
+            <label className="block text-sm text-void-muted mb-1.5">
               Partner's email
             </label>
             <input
@@ -98,7 +140,7 @@ export default function Home() {
             )}
           </button>
 
-          <p className="text-xs text-spotify-muted text-center">
+          <p className="text-xs text-void-muted text-center">
             You'll authorize your Spotify account. Your partner will receive a link to authorize theirs.
           </p>
         </form>

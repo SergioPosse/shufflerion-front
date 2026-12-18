@@ -18,7 +18,7 @@ export default function SongList({ songs, currentIndex, hasStarted, failedIndice
   if (!hasStarted || songs.length === 0) {
     return (
       <div className="h-full flex items-center justify-center">
-        <p className="text-spotify-muted text-sm">Songs will appear here as they play</p>
+        <p className="text-void-muted text-sm">Songs will appear here as they play</p>
       </div>
     )
   }
@@ -27,11 +27,12 @@ export default function SongList({ songs, currentIndex, hasStarted, failedIndice
 
   return (
     <div className="flex flex-col h-full">
-      <p className="text-xs text-spotify-muted uppercase tracking-wider mb-3 px-1 shrink-0">
-        Played — {revealedSongs.length} song{revealedSongs.length !== 1 ? 's' : ''}
+      <p className="text-xs text-void-muted uppercase tracking-[0.2em] mb-2 px-3 shrink-0">
+        Played · {revealedSongs.length} song{revealedSongs.length !== 1 ? 's' : ''}
       </p>
 
-      <div className="overflow-y-auto flex-1 space-y-1 pr-1">
+      {/* Padding inside the scroll area keeps the glow of the current row from being clipped */}
+      <div className="overflow-y-auto flex-1 space-y-2 p-4">
         {revealedSongs.map((song, i) => {
           const isCurrent = i === currentIndex
           const isFailed = failedIndices.has(i)
@@ -41,22 +42,24 @@ export default function SongList({ songs, currentIndex, hasStarted, failedIndice
               key={`${song.Url}-${i}`}
               ref={isCurrent ? currentRef : undefined}
               className={`
-                flex items-center gap-3 px-3 py-2.5 rounded-xl transition-all duration-300
-                ${isCurrent ? 'bg-spotify-green/15 ring-1 ring-spotify-green' : ''}
-                ${isFailed ? 'bg-red-900/20 ring-1 ring-red-800/50 opacity-60' : ''}
-                ${!isCurrent && !isFailed ? 'bg-white/5' : ''}
+                flex items-center gap-3 px-3 py-2.5 rounded-2xl border transition-all duration-300
+                ${isCurrent
+                  ? 'border-void-accent/70 bg-gradient-to-r from-void-violet/25 via-void-accent/15 to-transparent animate-glow-row'
+                  : ''}
+                ${isFailed ? 'border-red-800/50 bg-red-900/20 opacity-60' : ''}
+                ${!isCurrent && !isFailed ? 'border-white/5 bg-white/[0.03] hover:bg-white/[0.06]' : ''}
               `}
             >
               {/* Thumbnail */}
-              <div className="relative w-10 h-10 rounded-lg overflow-hidden shrink-0 bg-spotify-surface">
+              <div className="relative w-10 h-10 rounded-lg overflow-hidden shrink-0 bg-void-surface">
                 {song.Image ? (
                   <img src={song.Image} alt="" className="w-full h-full object-cover" />
                 ) : (
-                  <div className="w-full h-full flex items-center justify-center text-spotify-muted text-xs">♪</div>
+                  <div className="w-full h-full flex items-center justify-center text-void-muted text-xs">♪</div>
                 )}
                 {isCurrent && !isFailed && (
-                  <div className="absolute inset-0 bg-black/40 flex items-center justify-center">
-                    <span className="text-spotify-green text-xs font-bold">▶</span>
+                  <div className="absolute inset-0 bg-black/50 flex items-end justify-center gap-[2px] pb-2">
+                    <EqualizerBars />
                   </div>
                 )}
                 {isFailed && (
@@ -68,22 +71,26 @@ export default function SongList({ songs, currentIndex, hasStarted, failedIndice
 
               {/* Info */}
               <div className="flex-1 min-w-0">
-                <p className={`text-sm font-medium truncate ${isCurrent ? 'text-spotify-green' : isFailed ? 'text-red-400/70' : 'text-white/80'}`}>
+                <p
+                  className={`text-sm font-semibold truncate ${
+                    isCurrent ? 'text-gradient' : isFailed ? 'text-red-400/70' : 'text-white/80'
+                  }`}
+                >
                   {song.Title}
                 </p>
-                <p className="text-xs truncate text-spotify-muted">{song.Artist}</p>
-                {isFailed && (
-                  <p className="text-xs text-red-400/60 mt-0.5">Not available</p>
-                )}
+                <p className="text-xs truncate text-void-muted">{song.Artist}</p>
+                {isFailed && <p className="text-xs text-red-400/60 mt-0.5">Not available</p>}
               </div>
 
               {/* Right side */}
               {!isFailed && (
                 <div className="flex items-center gap-2 shrink-0">
                   {song.Explicit && (
-                    <span className="text-xs bg-white/10 text-spotify-muted px-1.5 py-0.5 rounded">E</span>
+                    <span className="text-[10px] border border-void-muted/40 text-void-muted px-1.5 py-0.5 rounded">
+                      E
+                    </span>
                   )}
-                  <span className="text-xs text-spotify-muted">{formatDuration(song.Duration)}</span>
+                  <span className="text-xs text-void-muted tabular-nums">{formatDuration(song.Duration)}</span>
                 </div>
               )}
             </div>
@@ -91,6 +98,21 @@ export default function SongList({ songs, currentIndex, hasStarted, failedIndice
         })}
       </div>
     </div>
+  )
+}
+
+// Tiny animated bars shown over the thumbnail of the current song
+function EqualizerBars() {
+  return (
+    <>
+      {[0, 0.2, 0.4].map((delay) => (
+        <span
+          key={delay}
+          className="w-[3px] h-4 rounded-full bg-gradient-to-t from-void-violet to-void-accent origin-bottom animate-pulse"
+          style={{ animationDelay: `${delay}s`, animationDuration: '0.9s' }}
+        />
+      ))}
+    </>
   )
 }
 

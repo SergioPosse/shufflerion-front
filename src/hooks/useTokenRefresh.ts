@@ -4,13 +4,16 @@ import { refreshAccessToken } from '../services/spotifyApi'
 import { saveHostTokens } from '../utils/storage'
 import { updateSession } from '../services/backendApi'
 import { config } from '../config'
+import { createLogger } from '../utils/logger'
+
+const log = createLogger('token-refresh')
 
 interface UseTokenRefreshOptions {
   hostTokens: TokenPair | null
   guestRefreshToken: string | null
   sessionId: string | null
   guestEmail: string | null
-  onHostTokenRefreshed: (newToken: string) => void
+  onHostTokenRefreshed: (refreshed: TokenPair) => void
   onGuestTokenRefreshed: (newToken: string) => void
 }
 
@@ -34,15 +37,17 @@ export function useTokenRefresh({
 
   useEffect(() => {
     const interval = setInterval(async () => {
+      log.info('refresh cycle started')
       // Refresh host token
       if (hostTokensRef.current) {
         try {
           const refreshed = await refreshAccessToken(hostTokensRef.current)
           hostTokensRef.current = refreshed
           saveHostTokens(refreshed)
-          onHostTokenRefreshed(refreshed.accessToken)
+          onHostTokenRefreshed(refreshed)
+          log.info('host token refreshed')
         } catch (err) {
-          console.error('Host token refresh failed:', err)
+          log.error('host token refresh failed', { err })
         }
       }
 
@@ -56,9 +61,12 @@ export function useTokenRefresh({
           guestRefreshTokenRef.current = refreshed.refreshToken
           await updateSession(sessionIdRef.current, guestEmailRef.current, refreshed)
           onGuestTokenRefreshed(refreshed.accessToken)
+          log.info('guest token refreshed and saved to session')
         } catch (err) {
-          console.error('Guest token refresh failed:', err)
+          log.error('guest token refresh failed', { err })
         }
+      } else {
+        log.debug('guest token refresh skipped: missing data')
       }
     }, config.tokenRefreshInterval)
 

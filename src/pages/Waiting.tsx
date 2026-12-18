@@ -3,6 +3,9 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { config } from '../config'
 import { loadGuestEmail, loadHostTokens } from '../utils/storage'
 import { getSession } from '../services/backendApi'
+import { createLogger } from '../utils/logger'
+
+const log = createLogger('waiting')
 
 type Status = 'waiting' | 'connecting' | 'error'
 
@@ -20,6 +23,7 @@ export default function Waiting() {
   const inviteLink = `${origin}/join?sessionId=${sessionId}&guestEmail=${encodeURIComponent(guestEmail)}`
 
   const goToPlayer = useCallback(() => {
+    log.info('guest is in the session, going to player', { sessionId })
     navigate(`/player/${sessionId}`, { replace: true })
   }, [navigate, sessionId])
 
@@ -32,11 +36,14 @@ export default function Waiting() {
       try {
         const session = await getSession(sessionId!)
         if (session.Guest?.Tokens?.AccessToken) {
+          log.info('guest already joined before the waiting room opened')
           goToPlayer()
           return
         }
-      } catch {
+        log.info('no guest yet, opening WebSocket')
+      } catch (err) {
         // session may not exist yet, continue to websocket
+        log.warn('initial session check failed, opening WebSocket anyway', { err })
       }
       connectWebSocket()
     }
@@ -51,6 +58,7 @@ export default function Waiting() {
       wsRef.current = ws
 
       ws.onopen = () => {
+        log.info('WebSocket open, subscribing', { sessionId })
         setStatus('waiting')
         ws.send(JSON.stringify({ action: 'subscribe', sessionId }))
       }
@@ -58,19 +66,26 @@ export default function Waiting() {
       ws.onmessage = (event: MessageEvent<string>) => {
         try {
           const msg = JSON.parse(event.data) as { event: string }
+          log.info('WebSocket message', { event: msg.event })
           if (msg.event === 'guest_joined') {
             goToPlayer()
           }
         } catch {
           // ignore malformed messages
+          log.warn('WebSocket malformed message ignored')
         }
       }
 
-      ws.onerror = () => setStatus('error')
+      ws.onerror = () => {
+        log.warn('WebSocket error')
+        setStatus('error')
+      }
 
-      ws.onclose = () => {
+      ws.onclose = (event) => {
         // If we closed before navigating, try to reconnect after a short delay
-        if (document.visibilityState !== 'hidden') {
+        const willReconnect = document.visibilityState !== 'hidden'
+        log.info('WebSocket closed', { code: event.code, willReconnect })
+        if (willReconnect) {
           setTimeout(connectWebSocket, 3000)
         }
       }
@@ -108,9 +123,9 @@ export default function Waiting() {
         {/* Header */}
         <div className="text-center">
           <h1 className="text-3xl font-bold">
-            Shuffler<span className="text-spotify-green">ion</span>
+            Shuffler<span className="text-void-accent">ion</span>
           </h1>
-          <p className="text-spotify-muted mt-2">Waiting for your partner to join…</p>
+          <p className="text-void-muted mt-2">Waiting for your partner to join…</p>
         </div>
 
         {/* Animated indicator */}
@@ -120,13 +135,13 @@ export default function Waiting() {
               {[0, 1, 2].map((i) => (
                 <span
                   key={i}
-                  className="w-3 h-3 bg-spotify-green rounded-full animate-bounce"
+                  className="w-3 h-3 bg-void-accent rounded-full animate-bounce"
                   style={{ animationDelay: `${i * 0.15}s` }}
                 />
               ))}
             </div>
           ) : status === 'connecting' ? (
-            <div className="w-8 h-8 border-4 border-spotify-green border-t-transparent rounded-full animate-spin" />
+            <div className="w-8 h-8 border-4 border-void-accent border-t-transparent rounded-full animate-spin" />
           ) : (
             <p className="text-red-400 text-sm">Connection lost — retrying…</p>
           )}
@@ -134,7 +149,7 @@ export default function Waiting() {
 
         {/* Invite link card */}
         <div className="card space-y-3">
-          <p className="text-sm text-spotify-muted">
+          <p className="text-sm text-void-muted">
             Share this link with <span className="text-white">{guestEmail || 'your partner'}</span>:
           </p>
 
@@ -153,12 +168,12 @@ export default function Waiting() {
             </button>
           </div>
 
-          <p className="text-xs text-spotify-muted">
+          <p className="text-xs text-void-muted">
             They'll connect their Spotify account and you'll both start listening automatically.
           </p>
         </div>
 
-        <p className="text-center text-xs text-spotify-muted">
+        <p className="text-center text-xs text-void-muted">
           Session ID: <span className="font-mono text-white">{sessionId}</span>
         </p>
       </div>

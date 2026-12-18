@@ -11,42 +11,58 @@
   }
 
   body {
-    @apply bg-spotify-black text-white font-sans antialiased;
+    @apply bg-void-bg text-white font-sans antialiased;
+    background-image:
+      radial-gradient(ellipse 80% 60% at 15% 0%, rgba(91, 33, 182, 0.28), transparent 60%),
+      radial-gradient(ellipse 60% 50% at 100% 100%, rgba(230, 57, 196, 0.14), transparent 60%),
+      radial-gradient(ellipse 50% 40% at 70% 30%, rgba(59, 7, 100, 0.35), transparent 70%);
+    background-attachment: fixed;
+  }
+
+  ::selection {
+    background: rgba(230, 57, 196, 0.4);
   }
 
   ::-webkit-scrollbar {
     width: 6px;
   }
   ::-webkit-scrollbar-track {
-    @apply bg-spotify-surface;
+    background: transparent;
   }
   ::-webkit-scrollbar-thumb {
-    @apply bg-spotify-muted rounded-full;
-  }
-  ::-webkit-scrollbar-thumb:hover {
-    @apply bg-white;
+    @apply rounded-full;
+    background: linear-gradient(to bottom, #8b5cf6, #e639c4);
   }
 }
 
 @layer components {
   .btn-primary {
-    @apply bg-spotify-green text-black font-bold py-3 px-8 rounded-full
-           hover:scale-105 active:scale-95 transition-transform duration-150
-           disabled:opacity-40 disabled:cursor-not-allowed disabled:scale-100;
+    @apply text-white font-bold py-3 px-8 rounded-full
+           bg-gradient-to-r from-void-violet to-void-accent
+           shadow-[0_0_20px_rgba(230,57,196,0.35)]
+           hover:scale-105 hover:shadow-[0_0_32px_rgba(230,57,196,0.6)]
+           active:scale-95 transition-all duration-200
+           disabled:opacity-40 disabled:cursor-not-allowed disabled:scale-100 disabled:shadow-none;
   }
 
   .btn-icon {
-    @apply text-spotify-muted hover:text-white transition-colors duration-150
+    @apply text-void-muted hover:text-white transition-all duration-150
+           hover:drop-shadow-[0_0_8px_rgba(230,57,196,0.8)]
            disabled:opacity-40 disabled:cursor-not-allowed;
   }
 
   .card {
-    @apply bg-spotify-surface rounded-2xl p-6;
+    @apply rounded-2xl p-6 border border-white/10 bg-void-surface/70 backdrop-blur-xl
+           shadow-[0_0_40px_rgba(91,33,182,0.15)];
   }
 
   .input-field {
-    @apply w-full bg-spotify-hover border border-white/10 rounded-lg px-4 py-3
-           text-white placeholder-spotify-muted focus:outline-none
-           focus:border-spotify-green transition-colors;
+    @apply w-full bg-void-hover/80 border border-white/10 rounded-lg px-4 py-3
+           text-white placeholder-void-muted/60 focus:outline-none
+           focus:border-void-accent focus:shadow-[0_0_12px_rgba(230,57,196,0.35)] transition-all;
+  }
+
+  .text-gradient {
+    @apply bg-gradient-to-r from-void-violet via-fuchsia-400 to-void-accent bg-clip-text text-transparent;
   }
 }
