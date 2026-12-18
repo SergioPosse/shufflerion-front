@@ -17,6 +17,7 @@ export interface PlaybackProgress {
   sessionId: string
   songs: Song[]
   index: number
+  furthestIndex?: number // furthest song reached; songs up to it stay visible in the list
 }
 
 function readJson<T>(storage: Storage, key: string): T | null {
@@ -82,8 +83,10 @@ export function savePlaybackProgress(progress: PlaybackProgress): void {
 export function loadPlaybackProgress(sessionId: string): PlaybackProgress | null {
   const progress = readJson<PlaybackProgress>(localStorage, KEYS.playback)
   if (!progress || progress.sessionId !== sessionId || progress.songs.length === 0) return null
-  const index = Math.min(Math.max(0, progress.index), progress.songs.length - 1)
-  return { ...progress, index }
+  const last = progress.songs.length - 1
+  const index = Math.min(Math.max(0, progress.index), last)
+  const furthestIndex = Math.min(Math.max(index, progress.furthestIndex ?? index), last)
+  return { ...progress, index, furthestIndex }
 }
 
 // Forget the saved host session (used by "Forget" on the home page).

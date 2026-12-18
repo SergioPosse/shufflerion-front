@@ -24,6 +24,7 @@ declare namespace Spotify {
     togglePlay(): Promise<void>
     setVolume(volume: number): Promise<void>
     getCurrentState(): Promise<PlaybackState | null>
+    seek(positionMs: number): Promise<void>
   }
 
   interface PlayerConstructorOptions {

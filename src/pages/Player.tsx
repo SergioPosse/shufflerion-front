@@ -14,6 +14,7 @@ import { useTokenRefresh } from '../hooks/useTokenRefresh'
 import { useKeepAlive } from '../hooks/useKeepAlive'
 import NowPlaying from '../components/NowPlaying'
 import PlayerControls from '../components/PlayerControls'
+import ProgressBar from '../components/ProgressBar'
 import VolumeControl from '../components/VolumeControl'
 import SongList from '../components/SongList'
 import WaveVisualizer from '../components/WaveVisualizer'
@@ -51,6 +52,7 @@ export default function Player() {
   const [hostAccessToken, setHostAccessToken] = useState<string | null>(null)
   const [guestAccessToken, setGuestAccessToken] = useState<string | null>(null)
   const [resumeIndex, setResumeIndex] = useState<number | undefined>(undefined)
+  const [resumeFurthestIndex, setResumeFurthestIndex] = useState<number | undefined>(undefined)
 
   const sessionRef = useRef<Session | null>(null)
   const hostTokensRef = useRef<TokenPair | null>(null)
@@ -113,9 +115,11 @@ export default function Player() {
           log.info('bootstrap: resuming saved playback', {
             songs: progress.songs.length,
             index: progress.index,
+            furthestIndex: progress.furthestIndex,
           })
           setSongs(progress.songs)
           setResumeIndex(progress.index)
+          setResumeFurthestIndex(progress.furthestIndex)
         } else {
           const initialSongs = await fetchSongs(tokens.accessToken, guestTokens.accessToken)
           setSongs(initialSongs)
@@ -192,14 +196,15 @@ export default function Player() {
     accessToken: hostAccessToken,
     songs,
     resumeIndex,
+    resumeFurthestIndex,
     onSongsExhausted: handleSongsExhausted,
   })
 
   // Persist the list and position so "Resume last session" continues from here
   useEffect(() => {
     if (!sessionId || !hasStarted || songs.length === 0) return
-    savePlaybackProgress({ sessionId, songs, index: currentSongIndex })
-  }, [sessionId, hasStarted, songs, currentSongIndex])
+    savePlaybackProgress({ sessionId, songs, index: currentSongIndex, furthestIndex })
+  }, [sessionId, hasStarted, songs, currentSongIndex, furthestIndex])
 
   if (loadState === 'loading') {
     return (
@@ -288,6 +293,7 @@ export default function Player() {
 
             {hasStarted && (
               <>
+                <ProgressBar player={player} isPlaying={isPlaying} />
                 <PlayerControls
                   isPlaying={isPlaying}
                   onPrev={handlePrev}
