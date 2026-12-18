@@ -15,6 +15,8 @@ import { useKeepAlive } from '../hooks/useKeepAlive'
 import NowPlaying from '../components/NowPlaying'
 import PlayerControls from '../components/PlayerControls'
 import ProgressBar from '../components/ProgressBar'
+import PlaylistDrawer from '../components/PlaylistDrawer'
+import { usePlaylistDraft } from '../hooks/usePlaylistDraft'
 import VolumeControl from '../components/VolumeControl'
 import SongList from '../components/SongList'
 import WaveVisualizer from '../components/WaveVisualizer'
@@ -169,6 +171,8 @@ export default function Player() {
 
   useKeepAlive()
 
+  const playlist = usePlaylistDraft()
+
   useTokenRefresh({
     hostTokens,
     guestRefreshToken: session?.Guest.Tokens.RefreshToken ?? null,
@@ -255,6 +259,17 @@ export default function Player() {
         <div className="absolute inset-0 bg-gradient-to-b from-void-bg/30 via-transparent to-void-bg/80" />
       </div>
 
+      <PlaylistDrawer
+        draft={playlist.draft}
+        accounts={[
+          { key: 'host', label: session?.Host.Email || 'Host', accessToken: hostAccessToken },
+          { key: 'guest', label: session?.Guest.Email || 'Guest', accessToken: guestAccessToken },
+        ]}
+        onRename={playlist.rename}
+        onRemove={playlist.remove}
+        onClear={playlist.clear}
+      />
+
       {/* Header */}
       <header className="relative z-10 flex items-center justify-between px-6 py-4 border-b border-white/5 shrink-0">
         <h1 className="text-lg font-black tracking-tight">
@@ -332,6 +347,8 @@ export default function Player() {
             furthestIndex={furthestIndex}
             hasStarted={hasStarted}
             failedIndices={failedIndices}
+            isInPlaylist={playlist.has}
+            onTogglePlaylist={playlist.toggle}
           />
         </div>
       </div>

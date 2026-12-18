@@ -7,9 +7,19 @@ interface Props {
   furthestIndex: number // songs are revealed up to the furthest one reached (going back keeps them visible)
   hasStarted: boolean
   failedIndices: Set<number>
+  isInPlaylist: (uri: string) => boolean
+  onTogglePlaylist: (song: Song) => void
 }
 
-export default function SongList({ songs, currentIndex, furthestIndex, hasStarted, failedIndices }: Props) {
+export default function SongList({
+  songs,
+  currentIndex,
+  furthestIndex,
+  hasStarted,
+  failedIndices,
+  isInPlaylist,
+  onTogglePlaylist,
+}: Props) {
   const currentRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -92,6 +102,7 @@ export default function SongList({ songs, currentIndex, furthestIndex, hasStarte
                     </span>
                   )}
                   <span className="text-xs text-void-muted tabular-nums">{formatDuration(song.Duration)}</span>
+                  <PlaylistToggle added={isInPlaylist(song.Url)} onClick={() => onTogglePlaylist(song)} />
                 </div>
               )}
             </div>
@@ -99,6 +110,24 @@ export default function SongList({ songs, currentIndex, furthestIndex, hasStarte
         })}
       </div>
     </div>
+  )
+}
+
+function PlaylistToggle({ added, onClick }: { added: boolean; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={added ? 'Remove from your playlist' : 'Add to your playlist'}
+      aria-label={added ? 'Remove from your playlist' : 'Add to your playlist'}
+      aria-pressed={added}
+      className={`w-7 h-7 rounded-full flex items-center justify-center text-sm font-bold transition-all duration-200
+        ${added
+          ? 'bg-gradient-to-br from-void-violet to-void-accent text-white shadow-[0_0_12px_rgba(230,57,196,0.7)]'
+          : 'border border-white/15 text-void-muted hover:text-white hover:border-void-accent/70 hover:shadow-[0_0_10px_rgba(230,57,196,0.5)]'}`}
+    >
+      {added ? '✓' : '+'}
+    </button>
   )
 }
 

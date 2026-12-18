@@ -11,6 +11,7 @@ const KEYS = {
   sessionId: 'shufflerion_session_id',
   guestEmail: 'shufflerion_guest_email',
   playback: 'shufflerion_playback',
+  playlistDraft: 'shufflerion_playlist_draft',
 } as const
 
 export interface PlaybackProgress {
@@ -95,4 +96,21 @@ export function clearSession(): void {
   localStorage.removeItem(KEYS.sessionId)
   localStorage.removeItem(KEYS.guestEmail)
   localStorage.removeItem(KEYS.playback)
+}
+
+// Playlist being built from the song list. Not tied to a session and not
+// removed by clearSession: it survives "Forget saved session" and new sessions.
+export interface PlaylistDraft {
+  name: string
+  songs: Song[]
+}
+
+export function savePlaylistDraft(draft: PlaylistDraft): void {
+  localStorage.setItem(KEYS.playlistDraft, JSON.stringify(draft))
+}
+
+export function loadPlaylistDraft(): PlaylistDraft | null {
+  const draft = readJson<PlaylistDraft>(localStorage, KEYS.playlistDraft)
+  if (!draft || !Array.isArray(draft.songs)) return null
+  return { name: typeof draft.name === 'string' ? draft.name : '', songs: draft.songs }
 }

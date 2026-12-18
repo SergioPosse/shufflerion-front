@@ -123,3 +123,64 @@ export async function refreshAccessToken(tokens: TokenPair): Promise<TokenPair> 
     refreshToken: data.refresh_token ?? tokens.refreshToken,
   }
 }
+
+const MAX_PLAYLIST_ITEMS_PER_REQUEST = 100
+
+export interface CreatedPlaylist {
+  id: string
+  url: string // open.spotify.com link
+}
+
+// Error from a playlist call. `missingScope` means the token was issued before
+// the playlist scopes were added: the account has to log in again.
+export class PlaylistError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly missingScope: boolean,
+  ) {
+    super(message)
+    this.name = 'PlaylistError'
+  }
+}
+
+async function toPlaylistError(action: string, res: Response): Promise<PlaylistError> {
+  const body = await readErrorBody(res)
+  const missingScope = res.status === 403 && /scope/i.test(body)
+  return new PlaylistError(`${action} failed (${res.status})`, res.status, missingScope)
+}
+
+// Creates a private playlist in the account that owns the token, then adds the
+// songs in order. Uses the endpoints introduced in February 2026:
+// POST /me/playlists and POST /playlists/{id}/items (max 100 items per request).
+export async function createPlaylistWithSongs(
+  accessToken: string,
+  name: string,
+  description: string,
+  uris: string[],
+): Promise<CreatedPlaylist> {
+  const headers = { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' }
+
+  const createRes = await spotifyFetch('create playlist', `${SPOTIFY_API}/me/playlists`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ name, description, public: false }),
+  })
+  if (!createRes.ok) throw await toPlaylistError('Create playlist', createRes)
+  const playlist = (await createRes.json()) as { id: string; external_urls?: { spotify?: string } }
+
+  for (let i = 0; i < uris.length; i += MAX_PLAYLIST_ITEMS_PER_REQUEST) {
+    const chunk = uris.slice(i, i + MAX_PLAYLIST_ITEMS_PER_REQUEST)
+    const addRes = await spotifyFetch('add playlist items', `${SPOTIFY_API}/playlists/${playlist.id}/items`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ uris: chunk }),
+    })
+    if (!addRes.ok) throw await toPlaylistError('Add songs', addRes)
+  }
+
+  return {
+    id: playlist.id,
+    url: playlist.external_urls?.spotify ?? `https://open.spotify.com/playlist/${playlist.id}`,
+  }
+}
